@@ -1,0 +1,15 @@
+**
+!LICENSE
+!src/
+!src/**
+!mobile/
+!mobile/package.json
+!mobile/pnpm-lock.yaml
+!mobile/pnpm-workspace.yaml
+!mobile/*.ts
+!mobile/*.tsx
+!mobile/build.mjs
+!mobile/tsconfig.json
+!mobile/style.css
+!mobile/public/
+!mobile/public/**

@@ -1,0 +1,6 @@
+{$VOLPULSE_DOMAIN} {
+    encode gzip
+    reverse_proxy market:8788 {
+        flush_interval -1
+    }
+}

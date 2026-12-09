@@ -1,0 +1,38 @@
+name: volpulse
+services:
+  market:
+    build:
+      context: ..
+      dockerfile: mobile/Dockerfile
+    environment:
+      ACCESS_PASSWORD: ${ACCESS_PASSWORD:?set ACCESS_PASSWORD in .env}
+      HITHINK_FINANCE_API_KEY: ${HITHINK_FINANCE_API_KEY:-}
+    volumes:
+      - market_data:/data
+    ports:
+      - "127.0.0.1:8788:8788"
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+  https:
+    profiles: ["https"]
+    image: caddy:2-alpine
+    environment:
+      VOLPULSE_DOMAIN: ${VOLPULSE_DOMAIN:-localhost}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+      - proxy_config:/config
+    depends_on:
+      - market
+    restart: unless-stopped
+volumes:
+  market_data:
+  certificates:
+  proxy_config:

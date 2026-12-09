@@ -1,0 +1,97 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { randomBytes } from "node:crypto";
+import { once } from "node:events";
+import { setTimeout as delay } from "node:timers/promises";
+test("认证覆盖页面、配置和 SSE，自选与指数在重新启动后保留", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "volpulse-test-"));
+  const password = randomBytes(20).toString("hex");
+  const headers = {
+    authorization:
+      "Basic " + Buffer.from("volpulse:" + password).toString("base64"),
+  };
+  let child;
+  async function start() {
+    child = spawn(process.execPath, ["dist/server.mjs"], {
+      env: {
+        ...process.env,
+        ACCESS_PASSWORD: password,
+        DATA_DIR: dir,
+        PORT: "0",
+        HOST: "127.0.0.1",
+      },
+      stdio: ["ignore", "pipe", "inherit"],
+    });
+    const [msg] = await once(child.stdout, "data", {
+      signal: AbortSignal.timeout(10000),
+    });
+    return "http://127.0.0.1:" + String(msg).match(/port=(\d+)/)[1];
+  }
+  async function stop() {
+    if (child && child.exitCode === null && !child.signalCode) {
+      const exited = once(child, "exit");
+      child.kill();
+      await exited;
+    }
+  }
+  try {
+    let base = await start();
+    for (const path of [
+      "/",
+      "/api/state",
+      "/api/events",
+      "/api/settings",
+      "/.env",
+    ])
+      assert.equal((await fetch(base + path)).status, 401);
+    assert.equal((await fetch(base + "/healthz")).status, 200);
+    assert.equal((await fetch(base + "/.env", { headers })).status, 404);
+    const post = (path, input, extra = {}) =>
+      fetch(base + path, {
+        method: "POST",
+        headers: { ...headers, "Content-Type": "application/json", ...extra },
+        body: JSON.stringify(input),
+      });
+    assert.equal(
+      (await post("/api/watch", { symbol: "510300.SH", name: "ETF" })).status,
+      403,
+    );
+    assert.equal(
+      (
+        await post(
+          "/api/watch",
+          { symbol: "510300.SH", name: "ETF" },
+          { "x-volpulse": "1" },
+        )
+      ).status,
+      200,
+    );
+    assert.equal(
+      (await post("/api/indices", { symbols: [] }, { "x-volpulse": "1" }))
+        .status,
+      200,
+    );
+    const controller = new AbortController();
+    const events = await fetch(base + "/api/events", {
+      headers,
+      signal: controller.signal,
+    });
+    assert.equal(events.headers.get("content-type"), "text/event-stream");
+    controller.abort();
+    await stop();
+    base = await start();
+    const settings = await (
+      await fetch(base + "/api/settings", { headers })
+    ).json();
+    assert.deepEqual(settings.indices, []);
+    assert.equal(settings.watch[0].symbol, "510300.SH");
+  } finally {
+    await stop();
+    await delay(60);
+    await rm(dir, { recursive: true, force: true, maxRetries: 3 });
+  }
+});

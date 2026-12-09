@@ -1,0 +1,25 @@
+{
+  "name": "ashare-volpulse-mobile",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "build": "node build.mjs",
+    "start": "node --env-file-if-exists=.env dist/server.mjs",
+    "test": "node --test test.mjs",
+    "probe": "node dist/probe.mjs"
+  },
+  "dependencies": {
+    "react": "19.2.0",
+    "react-dom": "19.2.0",
+    "echarts": "6.0.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12",
+    "typescript": "5.9.3",
+    "@types/node": "24.10.1",
+    "@types/react": "19.2.2",
+    "@types/react-dom": "19.2.2"
+  }
+}
