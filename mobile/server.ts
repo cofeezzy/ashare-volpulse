@@ -115,6 +115,13 @@ const scheduler = new PollingScheduler({
   enabledCoreIndices: core(),
   enabledOptionalIndices: optional(),
   onStateUpdate(state) {
+    const { tradeDate, prevTradeDate } = state.status;
+    if (
+      tradeDate &&
+      prevTradeDate &&
+      db.getSetting("mobile.previous." + tradeDate) !== prevTradeDate
+    )
+      db.setSetting("mobile.previous." + tradeDate, prevTradeDate);
     view = dashboard(state);
     publish("market", view);
     const status = [
@@ -238,8 +245,27 @@ const server = createServer(async (req, res) => {
       const date = url.searchParams.get("date") || "";
       if (!db.getRecordedBarDates().includes(date))
         return reply(404, { error: "没有该日记录" });
-      const dates = db.getTradingDays(true).map((x) => x.date);
-      const prev = dates.filter((x) => x < date).at(-1);
+      const recorded = db.getRecordedBarDates();
+      const calendar = new Map(
+        db.getTradingDays().map((x) => [x.date, x.isOpen]),
+      );
+      let prev = db.getSetting<string>("mobile.previous." + date);
+      if (!prev) {
+        const cursor = new Date(date + "T00:00:00Z");
+        // 周末和日历明确关闭的日期可跳过。工作日记录缺失时保留空基线。
+        for (let i = 0; i < 32; i++) {
+          cursor.setUTCDate(cursor.getUTCDate() - 1);
+          const d = cursor.toISOString().slice(0, 10);
+          if (
+            cursor.getUTCDay() === 0 ||
+            cursor.getUTCDay() === 6 ||
+            calendar.get(d) === false
+          )
+            continue;
+          if (recorded.includes(d) || calendar.get(d) === true) prev = d;
+          break;
+        }
+      }
       const series = (d: string) => {
         const [sh, sz] = MARKET_TOTAL_COMPONENTS.map((s) =>
           toAggregatorBars(db.getIntradayBars(s, d)),

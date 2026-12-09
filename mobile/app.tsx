@@ -409,8 +409,12 @@ function App() {
               {s?.lastLatencyMs ?? "—"} ms
             </small>
             <p>
-              更新 {time(s?.lastUpdatedAt)}（北京时间） · 昨日基线{" "}
-              {m?.prevTradeDate || "—"}
+              最新分时{" "}
+              {m?.todaySeries.length
+                ? axis[m.todaySeries[m.todaySeries.length - 1].minuteIndex]
+                : "—"}
+              （北京时间） · 昨日基线 {m?.prevTradeDate || "—"}
+              {s?.lastUpdatedAt ? " · 采集更新 " + time(s.lastUpdatedAt) : ""}
             </p>
             <small>
               {s?.calendarDegraded ? "交易日历采用公开行情推断。" : ""}

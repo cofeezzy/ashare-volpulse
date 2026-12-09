@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -87,6 +88,24 @@ test("认证覆盖页面、配置和 SSE，自选与指数在重新启动后保�
     const settings = await (
       await fetch(base + "/api/settings", { headers })
     ).json();
+    const fixture = new DatabaseSync(join(dir, "market.sqlite"));
+    for (const d of ["2020-03-06", "2020-03-09", "2020-03-11"]) {
+      for (const symbol of ["000001.SH", "399106.SZ"])
+        fixture
+          .prepare("INSERT INTO intraday_bars VALUES (?,?,0,?,1,1,1,1,?)")
+          .run(symbol, d, "09:31", "test");
+    }
+    fixture.close();
+    for (const [d, previous] of [
+      ["2020-03-09", "2020-03-06"],
+      ["2020-03-11", null],
+    ]) {
+      const h = await (
+        await fetch(base + "/api/history?date=" + d, { headers })
+      ).json();
+      assert.equal(h.prev, previous);
+      assert.equal(h.prevSeries.length, previous ? 1 : 0);
+    }
     assert.deepEqual(settings.indices, []);
     assert.equal(settings.watch[0].symbol, "510300.SH");
   } finally {
