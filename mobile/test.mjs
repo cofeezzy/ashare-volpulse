@@ -101,8 +101,14 @@ test("认证覆盖页面、配置和 SSE，自选与指数在重新启动后保�
       ["2020-03-11", null],
     ]) {
       const h = await (
-        await fetch(base + "/api/history?date=" + d, { headers })
+        await fetch(base + "/api/history?replay=1&date=" + d, { headers })
       ).json();
+      assert.deepEqual(
+        h.frames.map((f) => f.minuteIndex),
+        [null, 0],
+      );
+      assert.equal(h.frames[1].market.turnover, 2);
+      if (!previous) assert.equal(h.frames[1].market.metrics, null);
       assert.equal(h.prev, previous);
       assert.equal(h.prevSeries.length, previous ? 1 : 0);
     }

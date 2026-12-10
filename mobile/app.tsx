@@ -21,6 +21,14 @@ import type {
   WatchlistItemRow,
   SymbolEnergySnapshot,
 } from "../src/shared/types";
+import type { ReplayFrame } from "./replay";
+import {
+  REPLAY_SPEED_MULTIPLIERS,
+  DEFAULT_REPLAY_SPEED,
+  REPLAY_BASE_STEP_MS,
+} from "../src/shared/constants";
+import type { VolumeStateType, AlertEventInput } from "../src/shared/types";
+import { playAlertSound } from "../src/renderer/src/audio/alertSound";
 import "./style.css";
 echarts.use([
   LineChart,
@@ -48,11 +56,12 @@ type State = {
   ratios: (number | null)[];
 };
 type History = Series & {
+  frames: ReplayFrame[];
   date: string;
   prev?: string;
   alerts: AlertEventRow[];
 };
-const tabs = ["市场", "指数", "自选", "异动", "复盘"];
+const tabs = ["市场", "指数", "自选", "异动", "回放"];
 const number = (n?: number | null, d = 2) =>
   n == null
     ? "—"
@@ -193,10 +202,26 @@ function Charts({ series }: { series?: Series }) {
     </section>
   );
 }
-function Alerts({ items }: { items: AlertEventRow[] }) {
+const volumeLabels: Record<VolumeStateType, string> = {
+  EXPANDING: "放量",
+  SHRINKING: "缩量",
+  FLAT: "平量",
+  UNAVAILABLE: "暂无同期判定",
+};
+function VolumeBadge({ value }: { value?: VolumeStateType }) {
+  const code = value ?? "UNAVAILABLE";
+  return <strong className={"volume " + code}>{volumeLabels[code]}</strong>;
+}
+function Alerts({
+  items,
+  title = "异动记录",
+}: {
+  items: AlertEventRow[];
+  title?: string;
+}) {
   return (
     <section>
-      <h2>异动记录</h2>
+      <h2>{title}</h2>
       {items.length ? (
         items.map((a) => (
           <article key={a.id}>
@@ -218,6 +243,135 @@ function Alerts({ items }: { items: AlertEventRow[] }) {
     </section>
   );
 }
+function Player({ history }: { history: History }) {
+  const end = history.frames.length - 1;
+  const [step, setStep] = useState(end),
+    [playing, setPlaying] = useState(false),
+    [speed, setSpeed] = useState<number>(DEFAULT_REPLAY_SPEED);
+  useEffect(() => {
+    if (!playing) return;
+    if (step >= end) {
+      setPlaying(false);
+      return;
+    }
+    const timer = setTimeout(
+      () => setStep(step + 1),
+      REPLAY_BASE_STEP_MS / speed,
+    );
+    return () => clearTimeout(timer);
+  }, [playing, step, end, speed]);
+  function seek(next: number) {
+    setPlaying(false);
+    setStep(Math.max(0, Math.min(end, next)));
+  }
+  const f = history.frames[step];
+  if (!f) return <p>该日暂无可回放的分时。</p>;
+  const until = f.minuteIndex ?? -1;
+  const alerts = history.frames
+    .slice(0, step + 1)
+    .flatMap((frame) => frame.alerts)
+    .reverse();
+  return (
+    <>
+      <section className="player">
+        <div className="line">
+          <h2>分时回放</h2>
+          <strong data-testid="replay-time">
+            {f.minuteIndex === null ? "09:25" : axis[f.minuteIndex]}
+          </strong>
+        </div>
+        <div className="controls">
+          <button
+            disabled={end === 0}
+            onClick={() => {
+              if (step === end) setStep(0);
+              setPlaying(!playing);
+            }}
+          >
+            {playing ? "暂停" : step === end ? "从头播放" : "播放"}
+          </button>
+          <button disabled={step === 0} onClick={() => seek(step - 1)}>
+            上一帧
+          </button>
+          <button disabled={step >= end} onClick={() => seek(step + 1)}>
+            下一帧
+          </button>
+          <select
+            aria-label="回放速度"
+            value={speed}
+            onChange={(e) => setSpeed(Number(e.target.value))}
+          >
+            {REPLAY_SPEED_MULTIPLIERS.map((x) => (
+              <option key={x} value={x}>
+                {x}×
+              </option>
+            ))}
+          </select>
+        </div>
+        <input
+          aria-label="回放进度"
+          type="range"
+          min="0"
+          max={end}
+          value={step}
+          onChange={(e) => seek(Number(e.target.value))}
+        />
+        <div className="line">
+          <strong>沪深两市</strong>
+          <VolumeBadge value={f.market.metrics?.volumeState} />
+        </div>
+        <div className="stats">
+          <span>
+            累计成交额<b>{amount(f.market.turnover)} 亿</b>
+          </span>
+          <span>
+            同期变化<b>{percent(f.market.metrics?.cumRatioPct)}</b>
+          </span>
+          <span>
+            边际量比<b>{number(f.market.metrics?.windowMultiple)}×</b>
+          </span>
+        </div>
+        <p>
+          昨日同期 {amount(f.market.metrics?.prevAlignedCumTurnover)}{" "}
+          亿　全天预测 {amount(f.market.metrics?.predictedFullDayTurnover)} 亿
+        </p>
+        {f.alerts.map((a) => (
+          <p className="frame-alert" key={a.id}>
+            {a.message}
+          </p>
+        ))}
+        <details>
+          <summary>本帧指数与自选</summary>
+          {f.symbols.map((x) => (
+            <article key={x.symbol}>
+              <div className="line">
+                <strong>{x.name}</strong>
+                <VolumeBadge value={x.metrics?.volumeState} />
+              </div>
+              <small>
+                累计 {amount(x.turnover)} 亿　同期{" "}
+                {percent(x.metrics?.cumRatioPct)}
+              </small>
+            </article>
+          ))}
+        </details>
+      </section>
+      <Charts
+        series={{
+          todaySeries: history.todaySeries.filter(
+            (b) => b.minuteIndex <= until,
+          ),
+          prevSeries: history.prevSeries,
+        }}
+      />
+      <Alerts items={alerts} title="回放推演异动" />
+      <details>
+        <summary>当日实盘记录</summary>
+        <Alerts items={history.alerts} />
+      </details>
+    </>
+  );
+}
 function App() {
   const [tab, setTab] = useState(0),
     [state, setState] = useState<State | null>(null),
@@ -234,6 +388,19 @@ function App() {
   const [dates, setDates] = useState<string[]>([]),
     [date, setDate] = useState(""),
     [history, setHistory] = useState<History | null>(null);
+  const [sound, setSound] = useState(false);
+  const audioEnabled = useRef(false);
+  async function toggleSound() {
+    if (audioEnabled.current) {
+      audioEnabled.current = false;
+      setSound(false);
+      return;
+    }
+    const ready = await playAlertSound("SURGE", false);
+    audioEnabled.current = ready;
+    setSound(ready);
+    if (!ready) setError("浏览器未允许播放声音，文字提醒仍可用。");
+  }
   const fail = (e: unknown) => setError(String(e));
   const refresh = async () => setSettings(await api("settings"));
   useEffect(() => {
@@ -241,8 +408,38 @@ function App() {
     const s = new EventSource("/api/events");
     s.onopen = () => setConnected(true);
     s.onerror = () => setConnected(false);
-    s.addEventListener("market", (e) => setState(JSON.parse(e.data)));
-    s.addEventListener("alert", (e) => setNotice(JSON.parse(e.data).message));
+    let last: { date: string | null; volume: VolumeStateType } | null = null;
+    s.addEventListener("market", (e) => {
+      const current: State = JSON.parse(e.data);
+      const volume = current.market.metrics?.volumeState;
+      if (
+        current.status.mode === "LIVE" &&
+        !current.status.stale &&
+        !current.market.degraded &&
+        volume &&
+        volume !== "UNAVAILABLE"
+      ) {
+        if (
+          last &&
+          last.date === current.status.tradeDate &&
+          last.volume !== volume &&
+          volume !== "FLAT"
+        )
+          setNotice(
+            "沪深两市转为" +
+              volumeLabels[volume] +
+              "，较昨日同期 " +
+              percent(current.market.metrics?.cumRatioPct),
+          );
+        last = { date: current.status.tradeDate, volume };
+      } else last = null;
+      setState(current);
+    });
+    s.addEventListener("alert", (e) => {
+      const alert: AlertEventInput = JSON.parse(e.data);
+      setNotice(alert.message);
+      if (audioEnabled.current) void playAlertSound(alert.direction, false);
+    });
     return () => s.close();
   }, []);
   useEffect(() => {
@@ -257,8 +454,8 @@ function App() {
   useEffect(() => {
     let active = true;
     setHistory(null);
-    if (date)
-      api<History>("history?date=" + date)
+    if (date && tab === 4)
+      api<History>("history?replay=1&date=" + date)
         .then((h) => {
           if (active) setHistory(h);
         })
@@ -266,7 +463,7 @@ function App() {
     return () => {
       active = false;
     };
-  }, [date]);
+  }, [date, tab]);
   async function mutate(url: string, body: unknown) {
     setBusy(true);
     try {
@@ -286,7 +483,9 @@ function App() {
     list.map((x) => (
       <article key={x.symbol}>
         <div className="line">
-          <strong>{x.name}</strong>
+          <strong>
+            {x.name} <VolumeBadge value={x.metrics?.volumeState} />
+          </strong>
           <b className={(x.changePct ?? 0) > 0 ? "up" : "down"}>
             {number(x.price, isExchangeFundSymbol(x.symbol) ? 3 : 2)}　
             {percent(x.changePct)}
@@ -353,7 +552,7 @@ function App() {
         </aside>
       )}
       {notice && (
-        <aside role="alert">
+        <aside className="live-alert" role="alert">
           <button onClick={() => setNotice("")}>关闭</button>
           {notice}
         </aside>
@@ -369,7 +568,8 @@ function App() {
               {amount(m?.cumTurnover)} <em>亿元</em>
             </div>
             <p>
-              较昨日同期　<strong>{percent(metrics?.cumRatioPct)}</strong>
+              <VolumeBadge value={metrics?.volumeState} /> 较昨日同期　
+              <strong>{percent(metrics?.cumRatioPct)}</strong>
             </p>
             <div className="pair">
               <span>
@@ -503,11 +703,25 @@ function App() {
           ))}
         </section>
       )}
-      {tab === 3 && <Alerts items={state?.alerts || []} />}
+      {tab === 3 && (
+        <>
+          <section>
+            <h2>盘中提醒</h2>
+            <p>
+              累计成交额较昨日同期达到 +5% 判为放量，达到 −5%
+              判为缩量。急放量和急缩量由边际量比与斜率共同触发。
+            </p>
+            <button aria-pressed={sound} onClick={toggleSound}>
+              {sound ? "关闭提示音" : "开启并试听提示音"}
+            </button>
+          </section>
+          <Alerts items={state?.alerts || []} />
+        </>
+      )}
       {tab === 4 && (
         <>
           <section>
-            <h2>历史复盘</h2>
+            <h2>历史回放</h2>
             {dates.length ? (
               <select
                 aria-label="交易日"
@@ -523,8 +737,11 @@ function App() {
             )}
             <p>对比交易日　{history?.prev || "—"}</p>
           </section>
-          <Charts series={history ?? undefined} />
-          <Alerts items={history?.alerts || []} />
+          {history && history.date === date ? (
+            <Player key={date} history={history} />
+          ) : date ? (
+            <p role="status">正在加载录制分时…</p>
+          ) : null}
         </>
       )}
     </>

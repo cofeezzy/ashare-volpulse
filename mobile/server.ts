@@ -1,3 +1,4 @@
+import { buildReplay } from "./replay";
 import { createServer, type ServerResponse } from "node:http";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { mkdirSync, readFileSync, readdirSync } from "node:fs";
@@ -272,10 +273,27 @@ const server = createServer(async (req, res) => {
         );
         return aggregateMarketTotalSeries(sh, sz).bars;
       };
+      const todaySeries = series(date);
+      const frames =
+        url.searchParams.get("replay") === "1"
+          ? await buildReplay(
+              {
+                database: db,
+                tradeDate: date,
+                enabledCoreIndices: core(),
+                enabledOptionalIndices: optional(),
+              },
+              prev,
+              todaySeries.at(-1)?.minuteIndex ?? -1,
+              () => res.destroyed,
+            )
+          : undefined;
+      if (res.destroyed) return;
       return reply(200, {
         date,
         prev,
-        todaySeries: series(date),
+        frames,
+        todaySeries,
         prevSeries: prev ? series(prev) : [],
         alerts: db.getAlertEvents(date),
       });

@@ -193,3 +193,51 @@ p {
 button:disabled {
   opacity: 0.55;
 }
+.volume {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: #e6ebe7;
+  color: #40534a;
+  font-size: 13px;
+  font-weight: 650;
+}
+.volume.EXPANDING {
+  color: #8e3039;
+  background: #fbe2df;
+}
+.volume.SHRINKING {
+  color: #075b45;
+  background: #cbeadc;
+}
+.controls {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin: 10px 0;
+}
+.controls button:first-child {
+  background: #176e5b;
+  color: white;
+}
+.player input[type="range"] {
+  width: 100%;
+  margin: 12px 0 20px;
+  accent-color: #176e5b;
+}
+.player .stats {
+  margin: 12px 0;
+}
+.live-alert {
+  position: sticky;
+  top: 52px;
+  z-index: 3;
+  box-shadow: 0 2px 8px #0002;
+}
+.live-alert button {
+  float: right;
+}
+.frame-alert {
+  background: #fff1ce;
+  padding: 8px;
+}
