@@ -5,21 +5,11 @@
     "moduleResolution": "Bundler",
     "jsx": "react-jsx",
     "strict": true,
+    "paths": { "echarts/core": ["./node_modules/echarts/core"] },
     "noEmit": true,
     "skipLibCheck": true,
-    "types": [
-      "node",
-      "react",
-      "react-dom"
-    ],
-    "lib": [
-      "ES2023",
-      "DOM",
-      "DOM.Iterable"
-    ]
+    "types": ["node", "react", "react-dom"],
+    "lib": ["ES2023", "DOM", "DOM.Iterable"]
   },
-  "include": [
-    "*.ts",
-    "*.tsx"
-  ]
+  "include": ["*.ts", "*.tsx"]
 }

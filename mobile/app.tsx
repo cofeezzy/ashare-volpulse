@@ -1,13 +1,9 @@
+import { Chart, SymbolPicker } from "./Chart";
+import type { EnergyChartDataset } from "../src/shared/chartData";
+import { RuleForm } from "./Settings";
+import type { MonitorConfig } from "../src/shared/types";
 import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import * as echarts from "echarts/core";
-import { LineChart, BarChart } from "echarts/charts";
-import {
-  GridComponent,
-  TooltipComponent,
-  LegendComponent,
-} from "echarts/components";
-import { CanvasRenderer } from "echarts/renderers";
 import {
   CORE_INDICES,
   OPTIONAL_INDICES,
@@ -30,14 +26,6 @@ import {
 import type { VolumeStateType, AlertEventInput } from "../src/shared/types";
 import { playAlertSound } from "../src/renderer/src/audio/alertSound";
 import "./style.css";
-echarts.use([
-  LineChart,
-  BarChart,
-  GridComponent,
-  TooltipComponent,
-  LegendComponent,
-  CanvasRenderer,
-]);
 type Series = Pick<
   MarketDashboardState["marketTotal"],
   "todaySeries" | "prevSeries"
@@ -57,11 +45,12 @@ type State = {
 };
 type History = Series & {
   frames: ReplayFrame[];
+  charts: Record<string, EnergyChartDataset>;
   date: string;
   prev?: string;
   alerts: AlertEventRow[];
 };
-const tabs = ["市场", "指数", "自选", "异动", "回放"];
+const tabs = ["市场", "指数", "自选", "异动", "回放", "设置"];
 const number = (n?: number | null, d = 2) =>
   n == null
     ? "—"
@@ -120,88 +109,6 @@ const axis = Array.from({ length: 240 }, (_, i) => {
     String(t % 60).padStart(2, "0")
   );
 });
-function Charts({ series }: { series?: Series }) {
-  const el = useRef<HTMLDivElement>(null),
-    chart = useRef<echarts.EChartsType | null>(null);
-  useEffect(() => {
-    const c = echarts.init(el.current!);
-    chart.current = c;
-    const observer = new ResizeObserver(() => c.resize());
-    observer.observe(el.current!);
-    return () => {
-      observer.disconnect();
-      c.dispose();
-      chart.current = null;
-    };
-  }, []);
-  useEffect(() => {
-    const points = (
-      bars: MarketTotalBarPoint[] | undefined,
-      key: "cumTurnover" | "barTurnover",
-    ) => {
-      const map = new Map(bars?.map((b) => [b.minuteIndex, b[key]]));
-      return axis.map((_, i) =>
-        map.get(i) == null ? null : Number((map.get(i)! / 1e8).toFixed(2)),
-      );
-    };
-    chart.current?.setOption({
-      animation: false,
-      color: ["#087767", "#b28243", "#75b7aa"],
-      textStyle: { fontFamily: "sans-serif" },
-      legend: { top: 4, data: ["当日累计", "昨日累计", "分钟增量"] },
-      tooltip: { trigger: "axis", confine: true },
-      axisPointer: { link: [{ xAxisIndex: "all" }] },
-      grid: [
-        { top: 48, left: 58, right: 15, height: "44%" },
-        { top: "70%", left: 58, right: 15, height: "19%" },
-      ],
-      xAxis: [0, 1].map((gridIndex) => ({
-        type: "category",
-        gridIndex,
-        data: axis,
-        boundaryGap: false,
-        axisLabel: { show: gridIndex === 1, interval: 59, hideOverlap: true },
-      })),
-      yAxis: [0, 1].map((gridIndex) => ({
-        type: "value",
-        gridIndex,
-        splitNumber: 3,
-        axisLabel: { fontSize: 10 },
-        splitLine: { lineStyle: { color: "#e4e9e4" } },
-      })),
-      series: [
-        {
-          name: "当日累计",
-          type: "line",
-          symbol: "none",
-          data: points(series?.todaySeries, "cumTurnover"),
-        },
-        {
-          name: "昨日累计",
-          type: "line",
-          symbol: "none",
-          lineStyle: { type: "dashed" },
-          data: points(series?.prevSeries, "cumTurnover"),
-        },
-        {
-          name: "分钟增量",
-          type: "bar",
-          xAxisIndex: 1,
-          yAxisIndex: 1,
-          data: points(series?.todaySeries, "barTurnover"),
-        },
-      ],
-    });
-  }, [series]);
-  return (
-    <section>
-      <h2>
-        分时成交额 <small>亿元</small>
-      </h2>
-      <div className="chart" ref={el} />
-    </section>
-  );
-}
 const volumeLabels: Record<VolumeStateType, string> = {
   EXPANDING: "放量",
   SHRINKING: "缩量",
@@ -215,21 +122,56 @@ function VolumeBadge({ value }: { value?: VolumeStateType }) {
 function Alerts({
   items,
   title = "异动记录",
+  markRead,
 }: {
   items: AlertEventRow[];
   title?: string;
+  markRead?: (id?: number) => void;
 }) {
+  const [filter, setFilter] = useState("ALL"),
+    [unread, setUnread] = useState(false);
+  const filtered = items.filter(
+    (a) =>
+      (filter === "ALL" || a.direction === filter) && (!unread || !a.isRead),
+  );
   return (
     <section>
       <h2>{title}</h2>
-      {items.length ? (
-        items.map((a) => (
+      <div className="controls">
+        <select
+          aria-label={title + "方向"}
+          value={filter}
+          onChange={(e) => setFilter(e.target.value)}
+        >
+          <option value="ALL">全部方向</option>
+          <option value="SURGE">急放量</option>
+          <option value="SHRINK">急缩量</option>
+        </select>
+        {markRead && (
+          <>
+            <label>
+              <input
+                type="checkbox"
+                checked={unread}
+                onChange={(e) => setUnread(e.target.checked)}
+              />
+              仅看未读
+            </label>
+            <button onClick={() => markRead()}>全部已读</button>
+          </>
+        )}
+      </div>
+      {filtered.length ? (
+        filtered.map((a) => (
           <article key={a.id}>
             <strong>
               {a.name} · {a.direction === "SURGE" ? "急放量" : "急缩量"}
             </strong>
             <small>
-              {a.tradeDate} {time(a.createdAt)}
+              {a.tradeDate} {time(a.createdAt)}{" "}
+              {markRead && !a.isRead && (
+                <button onClick={() => markRead(a.id)}>标为已读</button>
+              )}
             </small>
             <p>
               边际量比 {number(a.windowMultiple)}×　斜率 {number(a.slope)}{" "}
@@ -244,6 +186,7 @@ function Alerts({
   );
 }
 function Player({ history }: { history: History }) {
+  const [replaySymbol, setReplaySymbol] = useState("MARKET_TOTAL");
   const end = history.frames.length - 1;
   const [step, setStep] = useState(end),
     [playing, setPlaying] = useState(false),
@@ -266,7 +209,8 @@ function Player({ history }: { history: History }) {
   }
   const f = history.frames[step];
   if (!f) return <p>该日暂无可回放的分时。</p>;
-  const until = f.minuteIndex ?? -1;
+  const current = f.symbols.find((x) => x.symbol === replaySymbol) ?? f.market;
+  const replayData = history.charts[current.symbol];
   const alerts = history.frames
     .slice(0, step + 1)
     .flatMap((frame) => frame.alerts)
@@ -317,23 +261,28 @@ function Player({ history }: { history: History }) {
           onChange={(e) => seek(Number(e.target.value))}
         />
         <div className="line">
-          <strong>沪深两市</strong>
-          <VolumeBadge value={f.market.metrics?.volumeState} />
+          <SymbolPicker
+            items={[f.market, ...f.symbols]}
+            value={current.symbol}
+            onChange={setReplaySymbol}
+          />
+          <strong>{current.name}</strong>
+          <VolumeBadge value={current.metrics?.volumeState} />
         </div>
         <div className="stats">
           <span>
-            累计成交额<b>{amount(f.market.turnover)} 亿</b>
+            累计成交额<b>{amount(current.turnover)} 亿</b>
           </span>
           <span>
-            同期变化<b>{percent(f.market.metrics?.cumRatioPct)}</b>
+            同期变化<b>{percent(current.metrics?.cumRatioPct)}</b>
           </span>
           <span>
-            边际量比<b>{number(f.market.metrics?.windowMultiple)}×</b>
+            边际量比<b>{number(current.metrics?.windowMultiple)}×</b>
           </span>
         </div>
         <p>
-          昨日同期 {amount(f.market.metrics?.prevAlignedCumTurnover)}{" "}
-          亿　全天预测 {amount(f.market.metrics?.predictedFullDayTurnover)} 亿
+          昨日同期 {amount(current.metrics?.prevAlignedCumTurnover)}{" "}
+          亿　全天预测 {amount(current.metrics?.predictedFullDayTurnover)} 亿
         </p>
         {f.alerts.map((a) => (
           <p className="frame-alert" key={a.id}>
@@ -356,14 +305,7 @@ function Player({ history }: { history: History }) {
           ))}
         </details>
       </section>
-      <Charts
-        series={{
-          todaySeries: history.todaySeries.filter(
-            (b) => b.minuteIndex <= until,
-          ),
-          prevSeries: history.prevSeries,
-        }}
-      />
+      <Chart data={replayData} step={step} />
       <Alerts items={alerts} title="回放推演异动" />
       <details>
         <summary>当日实盘记录</summary>
@@ -379,6 +321,9 @@ function App() {
     [error, setError] = useState(""),
     [notice, setNotice] = useState("");
   const [settings, setSettings] = useState<{
+      calendarKeyConfigured?: boolean;
+      retention?: { distinctBarDatesCount: number; intradayBarsCount: number };
+      monitor?: MonitorConfig;
       indices: string[];
       watch: WatchlistItemRow[];
     }>({ indices: [], watch: [] }),
@@ -388,6 +333,7 @@ function App() {
   const [dates, setDates] = useState<string[]>([]),
     [date, setDate] = useState(""),
     [history, setHistory] = useState<History | null>(null);
+  const [trial, setTrial] = useState<Partial<MonitorConfig> | null>(null);
   const [sound, setSound] = useState(false);
   const audioEnabled = useRef(false);
   async function toggleSound() {
@@ -455,7 +401,11 @@ function App() {
     let active = true;
     setHistory(null);
     if (date && tab === 4)
-      api<History>("history?replay=1&date=" + date)
+      api<History>(
+        "history?replay=1&date=" +
+          date +
+          (trial ? "&params=" + encodeURIComponent(JSON.stringify(trial)) : ""),
+      )
         .then((h) => {
           if (active) setHistory(h);
         })
@@ -463,7 +413,7 @@ function App() {
     return () => {
       active = false;
     };
-  }, [date, tab]);
+  }, [date, tab, trial]);
   async function mutate(url: string, body: unknown) {
     setBusy(true);
     try {
@@ -476,15 +426,88 @@ function App() {
       setBusy(false);
     }
   }
+  async function saveRules(path: string, body: unknown) {
+    await api(path, body);
+    await refresh();
+  }
+  const [picked, setPicked] = useState("MARKET_TOTAL"),
+    [dataset, setDataset] = useState<EnergyChartDataset>();
+  const selectable = [
+    { symbol: "MARKET_TOTAL", name: "沪深两市" },
+    ...new Map(
+      [...(state?.indices ?? []), ...(state?.watchlist ?? [])].map((x) => [
+        x.symbol,
+        x,
+      ]),
+    ).values(),
+  ];
+  const symbol = selectable.some((x) => x.symbol === picked)
+    ? picked
+    : "MARKET_TOTAL";
+  const [chartError, setChartError] = useState("");
+  useEffect(() => {
+    let active = true;
+    if (state && tab === 0) {
+      api<EnergyChartDataset>("chart?symbol=" + encodeURIComponent(symbol))
+        .then((d) => {
+          if (active) {
+            setDataset(d);
+            setChartError("");
+          }
+        })
+        .catch((e) => {
+          if (active) {
+            setDataset(undefined);
+            setChartError(String(e));
+          }
+        });
+    }
+    return () => {
+      active = false;
+    };
+  }, [state, symbol, tab]);
+  function openChart(symbol: string) {
+    setPicked(symbol);
+    setTab(0);
+    window.scrollTo(0, 0);
+  }
+  const chosen = [...(state?.indices ?? []), ...(state?.watchlist ?? [])].find(
+    (x) => x.symbol === symbol,
+  );
   const m = state?.market,
     s = state?.status,
-    metrics = m?.metrics;
+    metrics = chosen ? chosen.metrics : m?.metrics;
+  const indexControls = (
+    <details>
+      <summary>管理展示指数</summary>
+      {[...CORE_INDICES, ...OPTIONAL_INDICES].map((i) => (
+        <label key={i.symbol}>
+          <input
+            type="checkbox"
+            disabled={busy}
+            checked={settings.indices.includes(i.symbol)}
+            onChange={(e) =>
+              mutate("indices", {
+                symbols: e.target.checked
+                  ? [...settings.indices, i.symbol]
+                  : settings.indices.filter((s) => s !== i.symbol),
+              })
+            }
+          />
+          {i.name}
+        </label>
+      ))}
+    </details>
+  );
   const cards = (list: Card[]) =>
     list.map((x) => (
       <article key={x.symbol}>
         <div className="line">
           <strong>
-            {x.name} <VolumeBadge value={x.metrics?.volumeState} />
+            <button className="symbol-link" onClick={() => openChart(x.symbol)}>
+              {x.name} · 分时图
+            </button>{" "}
+            <VolumeBadge value={x.metrics?.volumeState} />
           </strong>
           <b className={(x.changePct ?? 0) > 0 ? "up" : "down"}>
             {number(x.price, isExchangeFundSymbol(x.symbol) ? 3 : 2)}　
@@ -559,13 +582,23 @@ function App() {
       )}
       {tab === 0 && (
         <>
+          <SymbolPicker
+            items={selectable}
+            value={symbol}
+            onChange={setPicked}
+          />
           <div className="hero">
             <div className="line">
-              <span>沪深两市累计成交额</span>
+              <span>{chosen ? chosen.name : "沪深两市"}累计成交额</span>
               <small>{phases[s?.phase || ""] || "等待采集"}</small>
             </div>
             <div className="total">
-              {amount(m?.cumTurnover)} <em>亿元</em>
+              {amount(
+                chosen
+                  ? (chosen.metrics?.todayCumTurnover ?? chosen.quote?.turnover)
+                  : m?.cumTurnover,
+              )}{" "}
+              <em>亿元</em>
             </div>
             <p>
               <VolumeBadge value={metrics?.volumeState} /> 较昨日同期　
@@ -580,17 +613,50 @@ function App() {
               </span>
             </div>
           </div>
+          {!chosen && (
+            <section>
+              <h2>边际量比</h2>
+              <div className="stats">
+                {[3, 5, 10].map((w, i) => (
+                  <span key={w}>
+                    近 {w} 分钟<b>{number(state?.ratios[i])}×</b>
+                  </span>
+                ))}
+              </div>
+            </section>
+          )}
           <section>
-            <h2>边际量比</h2>
-            <div className="stats">
-              {[3, 5, 10].map((w, i) => (
-                <span key={w}>
-                  近 {w} 分钟<b>{number(state?.ratios[i])}×</b>
-                </span>
-              ))}
+            <div className="line">
+              <h2>分时指标</h2>
+              <button disabled={busy} onClick={() => mutate("refresh", {})}>
+                立即刷新
+              </button>
             </div>
+            <div className="stats">
+              <span>
+                同期差额<b>{amount(metrics?.cumDiff)} 亿</b>
+              </span>
+              <span>
+                {metrics?.slopeWindow ?? settings.monitor?.slopeWindow ?? 5}{" "}
+                分钟斜率<b>{number(metrics?.slope)}%/分</b>
+              </span>
+              <span>
+                边际量比<b>{number(metrics?.windowMultiple)}×</b>
+              </span>
+            </div>
+            <small>
+              09:25 竞价成交额　
+              {amount(chosen ? chosen.auctionTurnover : m?.auctionTurnover)} 亿
+            </small>
           </section>
-          <Charts series={m} />
+          {chartError && <aside>{chartError}</aside>}
+          <Chart
+            data={
+              dataset?.symbol === symbol && dataset?.tradeDate === s?.tradeDate
+                ? dataset
+                : undefined
+            }
+          />
           <section>
             <h2>行情状态</h2>
             <p>
@@ -628,26 +694,8 @@ function App() {
       {tab === 1 && (
         <section>
           <h2>指数量能</h2>
-          <details>
-            <summary>管理展示指数</summary>
-            {[...CORE_INDICES, ...OPTIONAL_INDICES].map((i) => (
-              <label key={i.symbol}>
-                <input
-                  type="checkbox"
-                  disabled={busy}
-                  checked={settings.indices.includes(i.symbol)}
-                  onChange={(e) =>
-                    mutate("indices", {
-                      symbols: e.target.checked
-                        ? [...settings.indices, i.symbol]
-                        : settings.indices.filter((s) => s !== i.symbol),
-                    })
-                  }
-                />
-                {i.name}
-              </label>
-            ))}
-          </details>
+          {indexControls}
+
           {cards(state?.indices || [])}
         </section>
       )}
@@ -688,9 +736,19 @@ function App() {
             </p>
           ))}
           {cards(state?.watchlist || [])}
-          {settings.watch.map((x) => (
-            <p key={x.symbol}>
-              {x.name}{" "}
+          {settings.watch.map((x, i) => (
+            <div key={x.symbol} className="watch-actions">
+              <strong>{x.name}</strong>
+              <button
+                disabled={busy || i === 0}
+                onClick={() => {
+                  const symbols = settings.watch.map((w) => w.symbol);
+                  [symbols[i - 1], symbols[i]] = [symbols[i], symbols[i - 1]];
+                  void mutate("watch-order", { symbols });
+                }}
+              >
+                上移
+              </button>{" "}
               <button
                 disabled={busy}
                 onClick={() =>
@@ -699,7 +757,17 @@ function App() {
               >
                 移除
               </button>
-            </p>
+              <details>
+                <summary>标的提醒设置</summary>
+                {settings.monitor && (
+                  <RuleForm
+                    config={settings.monitor}
+                    item={x}
+                    save={saveRules}
+                  />
+                )}
+              </details>
+            </div>
           ))}
         </section>
       )}
@@ -708,15 +776,41 @@ function App() {
           <section>
             <h2>盘中提醒</h2>
             <p>
-              累计成交额较昨日同期达到 +5% 判为放量，达到 −5%
+              累计成交额较昨日同期达到 +
+              {settings.monitor?.expandThresholdPct ?? 5}% 判为放量，达到{" "}
+              {settings.monitor?.shrinkThresholdPct ?? -5}%
               判为缩量。急放量和急缩量由边际量比与斜率共同触发。
             </p>
             <button aria-pressed={sound} onClick={toggleSound}>
               {sound ? "关闭提示音" : "开启并试听提示音"}
             </button>
           </section>
-          <Alerts items={state?.alerts || []} />
+          <Alerts
+            items={state?.alerts || []}
+            markRead={(id) => {
+              void api("read", id ? { id } : { all: true }).catch(fail);
+            }}
+          />
         </>
+      )}
+      {tab === 5 && (
+        <section>
+          <h2>监控设置</h2>
+          {indexControls}
+          {settings.monitor && (
+            <RuleForm config={settings.monitor} save={saveRules} />
+          )}
+          <h2>服务状态</h2>
+          <p>
+            同花顺日历 API Key　
+            {settings.calendarKeyConfigured ? "已配置" : "未配置"}
+          </p>
+          <small>由服务器环境变量 HITHINK_FINANCE_API_KEY 管理。</small>
+          <p>
+            SQLite 已录制 {settings.retention?.distinctBarDatesCount ?? "—"}{" "}
+            个交易日，{settings.retention?.intradayBarsCount ?? "—"} 条分时。
+          </p>
+        </section>
       )}
       {tab === 4 && (
         <>
@@ -736,6 +830,35 @@ function App() {
               <p>尚无已录制交易日。</p>
             )}
             <p>对比交易日　{history?.prev || "—"}</p>
+            {settings.monitor && (
+              <details>
+                <summary>回放试调参数</summary>
+                <RuleForm
+                  key={JSON.stringify(trial)}
+                  config={{ ...settings.monitor, ...trial }}
+                  replay
+                  save={async (_, v) => setTrial(v as Partial<MonitorConfig>)}
+                />
+                {trial && (
+                  <div className="controls">
+                    <button onClick={() => setTrial(null)}>恢复实盘参数</button>
+                    <button
+                      onClick={async () => {
+                        try {
+                          await saveRules("monitor", trial);
+                          setTrial(null);
+                          setNotice("回放参数已应用到实盘");
+                        } catch (e) {
+                          fail(e);
+                        }
+                      }}
+                    >
+                      应用到实盘
+                    </button>
+                  </div>
+                )}
+              </details>
+            )}
           </section>
           {history && history.date === date ? (
             <Player key={date} history={history} />

@@ -76,6 +76,35 @@ test("认证覆盖页面、配置和 SSE，自选与指数在重新启动后保�
         .status,
       200,
     );
+    assert.equal(
+      (
+        await post(
+          "/api/monitor",
+          {
+            slopeWindow: 10,
+            pollingIntervalSec: 8,
+            expandThresholdPct: 8,
+            matchMode: "OR",
+          },
+          { "x-volpulse": "1" },
+        )
+      ).status,
+      200,
+    );
+    assert.equal(
+      (
+        await post(
+          "/api/watch-rule",
+          {
+            symbol: "510300.SH",
+            alertEnabled: false,
+            customThresholds: { cooldownMinutes: 7 },
+          },
+          { "x-volpulse": "1" },
+        )
+      ).status,
+      200,
+    );
     const controller = new AbortController();
     const events = await fetch(base + "/api/events", {
       headers,
@@ -112,6 +141,30 @@ test("认证覆盖页面、配置和 SSE，自选与指数在重新启动后保�
       assert.equal(h.prev, previous);
       assert.equal(h.prevSeries.length, previous ? 1 : 0);
     }
+    assert.equal(settings.monitor.slopeWindow, 10);
+    assert.equal(settings.monitor.expandThresholdPct, 8);
+    assert.equal(settings.monitor.pollingIntervalSec, 8);
+    assert.equal(settings.monitor.matchMode, "OR");
+    assert.equal(settings.watch[0].alertEnabled, false);
+    assert.equal(
+      JSON.parse(settings.watch[0].customThresholdsJson).cooldownMinutes,
+      7,
+    );
+    const trial = await (
+      await fetch(
+        base +
+          "/api/history?date=2020-03-09&replay=1&params=" +
+          encodeURIComponent(JSON.stringify({ slopeWindow: 3 })),
+        { headers },
+      )
+    ).json();
+    assert.equal(trial.charts.MARKET_TOTAL.slopeWindow, 3);
+    assert.equal(trial.charts["510300.SH"].symbol, "510300.SH");
+    assert.equal(
+      (await (await fetch(base + "/api/settings", { headers })).json()).monitor
+        .slopeWindow,
+      10,
+    );
     assert.deepEqual(settings.indices, []);
     assert.equal(settings.watch[0].symbol, "510300.SH");
   } finally {

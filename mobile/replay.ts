@@ -1,3 +1,7 @@
+import {
+  buildEnergyChartDataset,
+  type EnergyChartDataset,
+} from "../src/shared/chartData";
 import { setImmediate } from "node:timers/promises";
 import {
   DayReplayEngine,
@@ -57,5 +61,33 @@ export async function buildReplay(
     });
     if (step % 8 === 7) await setImmediate();
   }
-  return frames;
+  const market = engine.getLatestState();
+  const charts: Record<string, EnergyChartDataset> = {};
+  if (market) {
+    const alerts = frames.flatMap((f) => f.alerts);
+    for (const item of [
+      market.marketTotal,
+      ...market.indices,
+      ...market.watchlist,
+    ]) {
+      const data = buildEnergyChartDataset({
+        market,
+        symbol: item.symbol,
+        alerts,
+      });
+      if (!matched) {
+        for (const series of [
+          data.prevBar,
+          data.prevCum,
+          data.marginalDevSeries,
+          data.slopeSeries,
+        ])
+          series.fill(null);
+        data.prevAuctionTurnover = null;
+        data.prevTradeDate = baseline;
+      }
+      charts[item.symbol] = data;
+    }
+  }
+  return { frames, charts };
 }

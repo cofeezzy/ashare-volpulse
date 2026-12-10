@@ -1,3 +1,10 @@
+import { buildEnergyChartDataset } from "../src/shared/chartData";
+import {
+  MonitorSettingsStore,
+  sanitizeMonitorConfig,
+} from "../src/main/storage/monitorSettingsStore";
+import { WatchlistService } from "../src/main/storage/watchlistService";
+import type { MonitorConfig } from "../src/shared/types";
 import { buildReplay } from "./replay";
 import { createServer, type ServerResponse } from "node:http";
 import { createHash, timingSafeEqual } from "node:crypto";
@@ -31,6 +38,36 @@ const expected = digest(
 const dataDir = process.env.DATA_DIR || "./data";
 mkdirSync(dataDir, { recursive: true });
 const db = new AppDatabase(join(dataDir, "market.sqlite"));
+const settingsStore = new MonitorSettingsStore(db);
+const watchService = new WatchlistService(db);
+let monitor = settingsStore.load();
+function rules(c: MonitorConfig) {
+  const {
+    expandThresholdPct,
+    shrinkThresholdPct,
+    slopeWindow,
+    alertsEnabled,
+    surgeSlopeThreshold,
+    shrinkSlopeThreshold,
+    surgeMultipleThreshold,
+    shrinkMultipleThreshold,
+    cooldownMinutes,
+    matchMode,
+  } = c;
+  return {
+    energyConfig: { expandThresholdPct, shrinkThresholdPct, slopeWindow },
+    alertConfig: {
+      enabled: alertsEnabled,
+      slopeWindow,
+      surgeSlopeThreshold,
+      shrinkSlopeThreshold,
+      surgeMultipleThreshold,
+      shrinkMultipleThreshold,
+      cooldownMinutes,
+      matchMode,
+    },
+  };
+}
 const tencent = new TencentProvider();
 const selected = () =>
   db.getSetting<string[]>("mobile.indices") ?? [
@@ -113,6 +150,8 @@ const scheduler = new PollingScheduler({
       getApiKey: () => process.env.HITHINK_FINANCE_API_KEY || null,
     },
   }),
+  ...rules(monitor),
+  configuredIntervalSec: monitor.pollingIntervalSec,
   enabledCoreIndices: core(),
   enabledOptionalIndices: optional(),
   onStateUpdate(state) {
@@ -192,6 +231,43 @@ const server = createServer(async (req, res) => {
         return reply(400, { error: "无效 JSON" });
       }
       if (
+        p === "/api/monitor" &&
+        input &&
+        typeof input === "object" &&
+        !Array.isArray(input)
+      ) {
+        const { enabledCoreIndices, enabledOptionalIndices, ...patch } = input;
+        monitor = settingsStore.update(patch);
+        const config = rules(monitor);
+        scheduler.updateEnergyConfig(config.energyConfig);
+        scheduler.updateAlertConfig(config.alertConfig);
+        scheduler.updatePollingInterval(monitor.pollingIntervalSec);
+      } else if (
+        p === "/api/watch-rule" &&
+        db.getWatchlist().some((w) => w.symbol === input?.symbol)
+      ) {
+        watchService.update(input);
+      } else if (
+        p === "/api/watch-order" &&
+        Array.isArray(input?.symbols) &&
+        input.symbols.every((s: unknown) => typeof s === "string")
+      ) {
+        watchService.reorder(input.symbols);
+      } else if (
+        p === "/api/read" &&
+        (input?.all === true || Number.isInteger(input?.id))
+      ) {
+        if (input.all === true) db.markAllAlertEventsRead();
+        else db.markAlertEventRead(input.id);
+        if (view) {
+          view.alerts = db.getAlertEvents(undefined, 100);
+          publish("market", view);
+        }
+        return reply(200, { ok: true });
+      } else if (p === "/api/refresh") {
+        await scheduler.refreshNow({ forceReconcile: true });
+        return reply(200, { ok: true });
+      } else if (
         p === "/api/indices" &&
         Array.isArray(input?.symbols) &&
         input.symbols.every((s: string) =>
@@ -231,9 +307,42 @@ const server = createServer(async (req, res) => {
       return reply(200, { ok: true });
     }
     if (req.method !== "GET") return reply(405, { error: "方法无效" });
+    if (p === "/api/chart") {
+      const market = scheduler.getLatestState();
+      if (!market) return reply(503, { error: "等待采集" });
+      const symbol = url.searchParams.get("symbol") || "MARKET_TOTAL";
+      if (
+        symbol !== "MARKET_TOTAL" &&
+        ![...market.indices, ...market.watchlist].some(
+          (x) => x.symbol === symbol,
+        )
+      )
+        return reply(404, { error: "标的当前未受监控" });
+      return reply(
+        200,
+        buildEnergyChartDataset({
+          market,
+          symbol,
+          alerts: db.getAlertEvents(
+            market.status.tradeDate ?? undefined,
+            10000,
+          ),
+        }),
+      );
+    }
     if (p === "/api/state") return reply(200, view);
     if (p === "/api/settings")
-      return reply(200, { indices: selected(), watch: db.getWatchlist() });
+      return reply(200, {
+        indices: selected(),
+        watch: db.getWatchlist(),
+        retention: db.getRetentionStats(),
+        calendarKeyConfigured: Boolean(process.env.HITHINK_FINANCE_API_KEY),
+        monitor: {
+          ...monitor,
+          enabledCoreIndices: core(),
+          enabledOptionalIndices: optional(),
+        },
+      });
     if (p === "/api/search")
       return reply(
         200,
@@ -274,12 +383,24 @@ const server = createServer(async (req, res) => {
         return aggregateMarketTotalSeries(sh, sz).bars;
       };
       const todaySeries = series(date);
-      const frames =
+      let replayConfig = monitor;
+      if (url.searchParams.has("params")) {
+        try {
+          replayConfig = sanitizeMonitorConfig(
+            JSON.parse(url.searchParams.get("params")!),
+            monitor,
+          );
+        } catch {
+          return reply(400, { error: "回放参数无效" });
+        }
+      }
+      const playback =
         url.searchParams.get("replay") === "1"
           ? await buildReplay(
               {
                 database: db,
                 tradeDate: date,
+                ...rules(replayConfig),
                 enabledCoreIndices: core(),
                 enabledOptionalIndices: optional(),
               },
@@ -292,7 +413,7 @@ const server = createServer(async (req, res) => {
       return reply(200, {
         date,
         prev,
-        frames,
+        ...playback,
         todaySeries,
         prevSeries: prev ? series(prev) : [],
         alerts: db.getAlertEvents(date),
